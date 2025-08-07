@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,17 +14,19 @@ import (
 
 // Server handles TCP connections and orchestrates request handling.
 type Server struct {
-	addr     string
-	logger   *slog.Logger
-	listener net.Listener
-	wg       sync.WaitGroup
+	addr          string
+	logger        *slog.Logger
+	listener      net.Listener
+	wg            sync.WaitGroup
+	metadataCache *MetadataCache
 }
 
 // NewServer creates a new server instance.
-func NewServer(addr string, logger *slog.Logger) *Server {
+func NewServer(addr string, logger *slog.Logger, cache *MetadataCache) *Server {
 	return &Server{
-		addr:   addr,
-		logger: logger,
+		addr:          addr,
+		logger:        logger,
+		metadataCache: cache,
 	}
 }
 
@@ -39,7 +43,6 @@ func (s *Server) Start() error {
 		conn, err := s.listener.Accept()
 		if err != nil {
 			// When Shutdown() closes the listener, Accept returns an error.
-			// We check if the server is shutting down to avoid logging a spurious error.
 			if errors.Is(err, net.ErrClosed) {
 				return nil // Graceful shutdown
 			}
@@ -60,10 +63,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 	s.logger.Info("handling new connection", "remote_addr", conn.RemoteAddr())
 
 	for {
-		// 1. Read the message size (4 bytes)
 		sizeBytes := make([]byte, 4)
 		if _, err := io.ReadFull(conn, sizeBytes); err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				s.logger.Info("client closed connection", "remote_addr", conn.RemoteAddr())
 			} else {
 				s.logger.Error("failed to read message size", "error", err)
@@ -72,14 +74,12 @@ func (s *Server) handleConnection(conn net.Conn) {
 		}
 		size := binary.BigEndian.Uint32(sizeBytes)
 
-		// 2. Read the full request message
 		requestBytes := make([]byte, size)
 		if _, err := io.ReadFull(conn, requestBytes); err != nil {
 			s.logger.Error("failed to read request message", "error", err)
 			return
 		}
 
-		// 3. Decode the request header
 		header, err := decodeRequestHeader(requestBytes)
 		if err != nil {
 			s.logger.Error("failed to decode request header", "error", err)
@@ -93,15 +93,19 @@ func (s *Server) handleConnection(conn net.Conn) {
 			"correlation_id", header.CorrelationID,
 		)
 
-		// 4. Route to the appropriate handler based on the API key
+		requestBodyReader := bytes.NewReader(requestBytes[header.Size:])
+
 		switch header.ApiKey {
 		case ApiVersionsKey:
 			if err := handleApiVersions(conn, s.logger, header); err != nil {
 				s.logger.Error("error handling ApiVersions request", "error", err)
 			}
+		case DescribeTopicPartitionsKey:
+			if err := handleDescribeTopicPartitions(conn, s.logger, header, requestBodyReader, s.metadataCache); err != nil {
+				s.logger.Error("error handling DescribeTopicPartitions request", "error", err)
+			}
 		default:
 			s.logger.Warn("received request for unknown api key", "api_key", header.ApiKey)
-			// In a real server, we'd send an UNSUPPORTED_API_KEY error response.
 		}
 	}
 }
@@ -109,12 +113,22 @@ func (s *Server) handleConnection(conn net.Conn) {
 // Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.logger.Info("initiating server shutdown")
-	// Close the listener to stop accepting new connections.
-	if err := s.listener.Close(); err != nil {
-		return err
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil {
+			return err
+		}
 	}
 
-	// Wait for all existing connection handlers to finish.
-	s.wg.Wait()
-	return nil
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("shutdown timed out: %w", ctx.Err())
+	case <-done:
+		return nil
+	}
 }
