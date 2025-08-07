@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 )
 
 // Kafka request/response codes
@@ -91,4 +92,12 @@ func encodeResponse(correlationID int32, body []byte) ([]byte, error) {
 	}
 
 	return finalResponse.Bytes(), nil
+}
+
+// writeUvarint encodes a uint64 as a Uvarint and writes it to the writer.
+func writeUvarint(w io.Writer, x uint64) error {
+	buf := make([]byte, binary.MaxVarintLen64)
+	n := binary.PutUvarint(buf, x)
+	_, err := w.Write(buf[:n])
+	return err
 }
