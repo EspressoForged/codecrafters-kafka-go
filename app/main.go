@@ -1,29 +1,33 @@
 package main
 
 import (
-	"fmt"
-	"net"
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
-// Ensures gofmt doesn't remove the "net" and "os" imports in stage 1 (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
-
 func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
-	fmt.Println("Logs from your program will appear here!")
+	logger := NewLogger()
+	logger.Info("Starting Kafka-esque server")
 
-	// Uncomment this block to pass the first stage
-	//
-	// l, err := net.Listen("tcp", "0.0.0.0:9092")
-	// if err != nil {
-	// 	fmt.Println("Failed to bind to port 9092")
-	// 	os.Exit(1)
-	// }
-	// _, err = l.Accept()
-	// if err != nil {
-	// 	fmt.Println("Error accepting connection: ", err.Error())
-	// 	os.Exit(1)
-	// }
+	server := NewServer("0.0.0.0:9092", logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		if err := server.Start(); err != nil {
+			logger.Error("server failed to start", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+
+	logger.Info("shutting down gracefully")
+	if err := server.Shutdown(context.Background()); err != nil {
+		logger.Error("server shutdown failed", "error", err)
+	}
+	logger.Info("server shutdown complete")
 }
