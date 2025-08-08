@@ -32,9 +32,15 @@ type RequestHeader struct {
 	Size          int // Not part of protocol, but useful for parsing
 }
 
-// ResponseHeader defines the structure of a Kafka response header.
-type ResponseHeader struct {
+// ResponseHeaderV0 defines the structure of a Kafka v0 response header.
+type ResponseHeaderV0 struct {
 	CorrelationID int32
+}
+
+// ResponseHeaderV1 defines the structure of a Kafka v1 response header.
+type ResponseHeaderV1 struct {
+	CorrelationID int32
+	TagBuffer     byte // Always 0 for an empty tagged fields section
 }
 
 // ApiVersionsResponse defines the structure for a valid ApiVersions response body.
@@ -86,37 +92,41 @@ func decodeRequestHeader(data []byte) (*RequestHeader, error) {
 	r := bytes.NewReader(data)
 	h := &RequestHeader{}
 
-	// ApiKey (INT16)
 	binary.Read(r, binary.BigEndian, &h.ApiKey)
-	// ApiVersion (INT16)
 	binary.Read(r, binary.BigEndian, &h.ApiVersion)
-	// CorrelationID (INT32)
 	binary.Read(r, binary.BigEndian, &h.CorrelationID)
 
-	// In v0-v2 headers, there's a client ID string.
 	var clientIDLen int16
 	binary.Read(r, binary.BigEndian, &clientIDLen)
-	if clientIDLen > 0 {
+	if clientIDLen >= 0 {
 		clientIDBytes := make([]byte, clientIDLen)
 		r.Read(clientIDBytes)
 		h.ClientID = string(clientIDBytes)
-	} else if clientIDLen == -1 {
-		h.ClientID = "" // Null string
 	}
+
+	fmt.Println("client id len: ", clientIDLen)
+	fmt.Println("client id: ", h.ClientID)
 
 	h.Size = len(data) - r.Len()
 	return h, nil
 }
 
-// encodeResponse serializes the response header and body into a byte slice,
-// prefixed with the total message size.
-func encodeResponse(correlationID int32, body []byte) ([]byte, error) {
-	header := ResponseHeader{CorrelationID: correlationID}
+// encodeResponse serializes the response header and body into a byte slice.
+func encodeResponse(correlationID int32, body []byte, headerVersion int) ([]byte, error) {
 	buf := new(bytes.Buffer)
 
-	if err := binary.Write(buf, binary.BigEndian, header); err != nil {
-		return nil, err
+	if headerVersion == 1 {
+		header := ResponseHeaderV1{CorrelationID: correlationID, TagBuffer: 0}
+		if err := binary.Write(buf, binary.BigEndian, header); err != nil {
+			return nil, err
+		}
+	} else {
+		header := ResponseHeaderV0{CorrelationID: correlationID}
+		if err := binary.Write(buf, binary.BigEndian, header); err != nil {
+			return nil, err
+		}
 	}
+
 	if _, err := buf.Write(body); err != nil {
 		return nil, err
 	}
@@ -135,10 +145,28 @@ func encodeResponse(correlationID int32, body []byte) ([]byte, error) {
 	return finalResponse.Bytes(), nil
 }
 
-// writeUvarint encodes a uint64 as a Uvarint and writes it to the writer.
-func writeUvarint(w io.Writer, x uint64) error {
-	buf := make([]byte, binary.MaxVarintLen64)
-	n := binary.PutUvarint(buf, x)
+// writeUvarint encodes a uint32 as a Uvarint and writes it to the writer.
+func writeUvarint(w io.Writer, x uint32) error {
+	buf := make([]byte, binary.MaxVarintLen32)
+	n := binary.PutUvarint(buf, uint64(x))
+
+	// fmt.Println("x: ", x)
+	// fmt.Println("n: ", n)
+
 	_, err := w.Write(buf[:n])
+	return err
+}
+
+// writeCompactArrayLength correctly encodes an integer length N as Uvarint(N+1).
+func writeCompactArrayLength(w io.Writer, length int) error {
+	return writeUvarint(w, uint32(length+1))
+}
+
+// writeCompactString encodes and writes a string in the compact format.
+func writeCompactString(w io.Writer, s string) error {
+	if err := writeCompactArrayLength(w, len(s)); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, s)
 	return err
 }
