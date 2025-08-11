@@ -10,7 +10,8 @@ import (
 // Kafka request/response codes
 const (
 	ApiVersionsKey             int16 = 18
-	DescribeTopicPartitionsKey int16 = 75 // Custom key as per instructions
+	DescribeTopicPartitionsKey int16 = 75
+	Fetch                      int16 = 1
 )
 
 // Kafka error codes

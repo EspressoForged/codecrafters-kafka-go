@@ -22,6 +22,7 @@ func sendValidApiVersionsResponse(conn net.Conn, correlationID int32) error {
 	supportedAPIs := []ApiVersion{
 		{ApiKey: ApiVersionsKey, MinVersion: 0, MaxVersion: 4},
 		{ApiKey: DescribeTopicPartitionsKey, MinVersion: 0, MaxVersion: 0},
+		{ApiKey: Fetch, MinVersion: 0, MaxVersion: 16},
 	}
 	responseBody := new(bytes.Buffer)
 	binary.Write(responseBody, binary.BigEndian, NoError)
