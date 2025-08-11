@@ -72,9 +72,10 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 		binary.Read(r, binary.BigEndian, &nameLen)
 		nameBytes := make([]byte, nameLen-1)
 		r.Read(nameBytes)
+		var tagBuffer uint8
+		binary.Read(r, binary.BigEndian, &tagBuffer)
 		req.TopicNames[i] = string(nameBytes)
 	}
-
 	respTopics := make([]DescribeTopicPartitionsResponseTopicV0, len(req.TopicNames))
 	for i, topicName := range req.TopicNames {
 		topics := cache.GetTopicsByName(topicName)
