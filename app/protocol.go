@@ -104,9 +104,6 @@ func decodeRequestHeader(data []byte) (*RequestHeader, error) {
 		h.ClientID = string(clientIDBytes)
 	}
 
-	fmt.Println("client id len: ", clientIDLen)
-	fmt.Println("client id: ", h.ClientID)
-
 	h.Size = len(data) - r.Len()
 	return h, nil
 }
@@ -149,9 +146,6 @@ func encodeResponse(correlationID int32, body []byte, headerVersion int) ([]byte
 func writeUvarint(w io.Writer, x uint32) error {
 	buf := make([]byte, binary.MaxVarintLen32)
 	n := binary.PutUvarint(buf, uint64(x))
-
-	// fmt.Println("x: ", x)
-	// fmt.Println("n: ", n)
 
 	_, err := w.Write(buf[:n])
 	return err

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -63,52 +62,44 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 	// Read the tag buffer for a V1 request header
 	var tagBuffer uint8
 	binary.Read(r, binary.BigEndian, &tagBuffer)
-	// fmt.Println("tagBuffer: ", tagBuffer)
 
-	// 1. Decode the incoming request (which is standard v0).
 	var topicCount uint8 // TBD: uvarint32 reader
 	binary.Read(r, binary.BigEndian, &topicCount)
 	req := DescribeTopicPartitionsRequestV0{TopicNames: make([]string, topicCount-1)}
+
 	for i := 0; i < int(topicCount-1); i++ {
-		var nameLen uint8 // TBD: uvarint32 reader
+		var nameLen uint8 // TBD: uvarint32/CompactString reader
 		binary.Read(r, binary.BigEndian, &nameLen)
 		nameBytes := make([]byte, nameLen-1)
 		r.Read(nameBytes)
 		req.TopicNames[i] = string(nameBytes)
 	}
 
-	// fmt.Println("topicCount: ", topicCount-1)
-	// fmt.Printf("topicNames: %d\t%v\n", len(req.TopicNames), req.TopicNames)
-	// fmt.Printf("topicNames[0]: %d\t*%s*\n", len(req.TopicNames[0]), req.TopicNames[0])
-
-	// 2. Build the response data structure from the cache.
 	respTopics := make([]DescribeTopicPartitionsResponseTopicV0, len(req.TopicNames))
 	for i, topicName := range req.TopicNames {
-		if topicData, ok := cache.Topics[topicName]; ok {
-			partitions := make([]DescribeTopicPartitionsResponsePartitionV0, 0, len(topicData.Partitions))
-			for _, pData := range topicData.Partitions {
-				partitions = append(partitions, DescribeTopicPartitionsResponsePartitionV0{
-					ErrorCode:      NoError,
-					PartitionIndex: pData.PartitionIndex,
-					LeaderID:       -1,
-					LeaderEpoch:    -1,
-					ReplicaNodes:   pData.Replicas,
-					IsrNodes:       pData.Isr,
-				})
-			}
-			respTopics[i] = DescribeTopicPartitionsResponseTopicV0{ErrorCode: NoError, Name: topicName, TopicID: topicData.TopicID, Partitions: partitions}
-		} else {
+		topics := cache.GetTopicsByName(topicName)
+		if len(topics) == 0 {
 			respTopics[i] = DescribeTopicPartitionsResponseTopicV0{ErrorCode: UnknownTopicOrPartitionError, Name: topicName, TopicID: UUID{}, Partitions: []DescribeTopicPartitionsResponsePartitionV0{}}
+		} else {
+			for _, topic := range cache.GetTopicsByName(topicName) {
+				partitions := []DescribeTopicPartitionsResponsePartitionV0{}
+				for _, partition := range cache.GetTopicPartitions(topic.UUID) {
+					partitions = append(partitions, DescribeTopicPartitionsResponsePartitionV0{
+						ErrorCode:      NoError,
+						PartitionIndex: partition.PartitionID,
+						LeaderID:       1,
+						LeaderEpoch:    2,
+						ReplicaNodes:   partition.ReplicaArray,
+						IsrNodes:       partition.InSyncReplicaArray,
+					})
+				}
+				respTopics[i] = DescribeTopicPartitionsResponseTopicV0{ErrorCode: NoError, Name: topicName, TopicID: topic.UUID, Partitions: partitions}
+			}
 		}
 	}
 
-	// 3. Serialize the response using the single master schema.
 	responseBody := new(bytes.Buffer)
-
 	binary.Write(responseBody, binary.BigEndian, int32(0)) // ThrottleTimeMs
-
-	// fmt.Println("a: ", responseBody.Len())
-	// fmt.Println("len(respTopics) : ", len(respTopics))
 
 	writeCompactArrayLength(responseBody, len(respTopics)) // Topics (Compact Array)
 	for _, topic := range respTopics {
@@ -116,8 +107,6 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 		writeCompactString(responseBody, topic.Name)
 		responseBody.Write(topic.TopicID[:])
 		responseBody.WriteByte(0) // IsInternal
-
-		// fmt.Println("b: ", responseBody.Len())
 
 		writeCompactArrayLength(responseBody, len(topic.Partitions)) // Partitions (Compact Array)
 		for _, part := range topic.Partitions {
@@ -133,11 +122,11 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 			for _, node := range part.IsrNodes {
 				binary.Write(responseBody, binary.BigEndian, node)
 			}
+			writeCompactArrayLength(responseBody, 0) // ELR
+			writeCompactArrayLength(responseBody, 0) // Last Known ELR
+
 			writeCompactArrayLength(responseBody, 0) // OfflineReplicas (empty)
 			writeUvarint(responseBody, 0)            // Partition Tagged Fields
-
-			// fmt.Println("c: ", responseBody.Len())
-
 		}
 
 		// TopicAuthorizedOperations
@@ -160,8 +149,6 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 	if err != nil {
 		return err
 	}
-
-	fmt.Println(len(fullResponse))
 
 	_, err = conn.Write(fullResponse)
 	return err
