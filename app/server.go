@@ -104,6 +104,10 @@ func (s *Server) handleConnection(conn net.Conn) {
 			if err := handleDescribeTopicPartitions(conn, s.logger, header, requestBodyReader, s.metadataCache); err != nil {
 				s.logger.Error("error handling DescribeTopicPartitions request", "error", err)
 			}
+		case Fetch:
+			if err := handleFetch(conn, s.logger, header, requestBodyReader, s.metadataCache); err != nil {
+				s.logger.Error("error handling Fetch request", "error", err)
+			}
 		default:
 			s.logger.Warn("received request for unknown api key", "api_key", header.ApiKey)
 		}

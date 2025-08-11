@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -146,6 +147,41 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 
 	// Final top-level tagged fields buffer.
 	writeUvarint(responseBody, 0)
+
+	fullResponse, err := encodeResponse(header.CorrelationID, responseBody.Bytes(), 1)
+	if err != nil {
+		return err
+	}
+
+	_, err = conn.Write(fullResponse)
+	return err
+}
+
+func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io.Reader, cache *MetadataCache) error {
+	fmt.Printf("header: %v\n", header)
+
+	// Read the tag buffer for a V2 request header
+	var tagBuffer uint8
+	binary.Read(r, binary.BigEndian, &tagBuffer)
+
+	/*
+	   type FetchRequestV16 struct {
+	   	MaxWaitMs      int32 // The maximum time in milliseconds to wait for the response.
+	   	MinBytes       int32 // The minimum bytes to accumulate in the response.
+	   	MaxBytes       int32 // The maximum bytes to fetch.
+	   	IsolationLevel int8  // This setting controls the visibility of transactional records.
+	   	SessionId      int32 // The fetch session ID.
+	   	SessionEpoch   int32 // The fetch session epoch, which is used for ordering requests in a session.
+	   	TopicId        UUID  // The unique topic ID.
+	   }
+	*/
+
+	responseBody := new(bytes.Buffer)
+	binary.Write(responseBody, binary.BigEndian, int32(0)) // ThrottleTimeMs
+	binary.Write(responseBody, binary.BigEndian, int16(0)) // ErrorCode
+	binary.Write(responseBody, binary.BigEndian, int32(0)) // SessionID
+	binary.Write(responseBody, binary.BigEndian, int8(0))  // responses
+	binary.Write(responseBody, binary.BigEndian, int8(0))  // TagBuffer
 
 	fullResponse, err := encodeResponse(header.CorrelationID, responseBody.Bytes(), 1)
 	if err != nil {

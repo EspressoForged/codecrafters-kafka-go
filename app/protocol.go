@@ -62,6 +62,17 @@ type DescribeTopicPartitionsRequestV0 struct {
 	TopicNames []string
 }
 
+// FetchRequestV16 is the request structure.
+type FetchRequestV16 struct {
+	MaxWaitMs      int32 // The maximum time in milliseconds to wait for the response.
+	MinBytes       int32 // The minimum bytes to accumulate in the response.
+	MaxBytes       int32 // The maximum bytes to fetch.
+	IsolationLevel int8  // This setting controls the visibility of transactional records.
+	SessionId      int32 // The fetch session ID.
+	SessionEpoch   int32 // The fetch session epoch, which is used for ordering requests in a session.
+	TopicId        UUID  // The unique topic ID.
+}
+
 // DescribeTopicPartitionsResponseV0 is the top-level response structure.
 type DescribeTopicPartitionsResponseV0 struct {
 	Topics []DescribeTopicPartitionsResponseTopicV0
