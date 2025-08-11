@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -84,11 +85,13 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 			for _, topic := range cache.GetTopicsByName(topicName) {
 				partitions := []DescribeTopicPartitionsResponsePartitionV0{}
 				for _, partition := range cache.GetTopicPartitions(topic.UUID) {
+					fmt.Printf("partition: %v\n", partition)
+					fmt.Printf("partition ID: %v\n", partition.PartitionID)
 					partitions = append(partitions, DescribeTopicPartitionsResponsePartitionV0{
 						ErrorCode:      NoError,
 						PartitionIndex: partition.PartitionID,
-						LeaderID:       1,
-						LeaderEpoch:    2,
+						LeaderID:       -1,
+						LeaderEpoch:    -1,
 						ReplicaNodes:   partition.ReplicaArray,
 						IsrNodes:       partition.InSyncReplicaArray,
 					})
@@ -110,8 +113,8 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 
 		writeCompactArrayLength(responseBody, len(topic.Partitions)) // Partitions (Compact Array)
 		for _, part := range topic.Partitions {
+			binary.Write(responseBody, binary.BigEndian, part.ErrorCode)
 			binary.Write(responseBody, binary.BigEndian, part.PartitionIndex)
-			binary.Write(responseBody, binary.BigEndian, int16(0))
 			binary.Write(responseBody, binary.BigEndian, part.LeaderID)
 			binary.Write(responseBody, binary.BigEndian, part.LeaderEpoch)
 			writeCompactArrayLength(responseBody, len(part.ReplicaNodes))
