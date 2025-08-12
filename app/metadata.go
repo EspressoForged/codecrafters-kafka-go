@@ -745,13 +745,28 @@ func (mf *MetadataCache) GetTopics() []*TopicRecord {
 	return topics
 }
 
-// GetTopics returns all topic records
+// GetTopicsByName returns all topic records that match topicName
 func (mf *MetadataCache) GetTopicsByName(topicName string) []*TopicRecord {
 	var topics []*TopicRecord
 	for _, batch := range mf.RecordBatches {
 		for _, record := range batch.Records {
 			if topic := record.Value.TryGetTopic(); topic != nil {
 				if topic.TopicName == topicName {
+					topics = append(topics, topic)
+				}
+			}
+		}
+	}
+	return topics
+}
+
+// GetTopicsByName returns all topic records that match topicName
+func (mf *MetadataCache) GetTopicsByID(topicID UUID) []*TopicRecord {
+	var topics []*TopicRecord
+	for _, batch := range mf.RecordBatches {
+		for _, record := range batch.Records {
+			if topic := record.Value.TryGetTopic(); topic != nil {
+				if topic.UUID == topicID {
 					topics = append(topics, topic)
 				}
 			}

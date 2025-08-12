@@ -19,6 +19,7 @@ const (
 	NoError                      int16 = 0
 	UnknownTopicOrPartitionError int16 = 3
 	UnsupportedVersion           int16 = 35
+	UnknownTopic                 int16 = 100
 )
 
 // UUID is a 16-byte identifier.
@@ -64,13 +65,37 @@ type DescribeTopicPartitionsRequestV0 struct {
 
 // FetchRequestV16 is the request structure.
 type FetchRequestV16 struct {
-	MaxWaitMs      int32 // The maximum time in milliseconds to wait for the response.
-	MinBytes       int32 // The minimum bytes to accumulate in the response.
-	MaxBytes       int32 // The maximum bytes to fetch.
-	IsolationLevel int8  // This setting controls the visibility of transactional records.
-	SessionId      int32 // The fetch session ID.
-	SessionEpoch   int32 // The fetch session epoch, which is used for ordering requests in a session.
-	TopicId        UUID  // The unique topic ID.
+	MaxWaitMS       int32                             // The maximum time in milliseconds to wait for the response.
+	MinBytes        int32                             // The minimum bytes to accumulate in the response.
+	MaxBytes        int32                             // The maximum bytes to fetch.
+	IsolationLevel  int8                              // This setting controls the visibility of transactional records.
+	SessionID       int32                             // The fetch session ID.
+	SessionEpoch    int32                             // The fetch session epoch, which is used for ordering requests in a session.
+	Topics          []FetchRequestTopic               // The topics to fetch.
+	ForgottenTopics []FetchRequestForgottenTopicsData // In an incremental fetch request, the partitions to remove.
+	RackId          string                            // Rack ID of the consumer making this request.
+}
+
+// FetchRequestTopic
+type FetchRequestTopic struct {
+	TopicID    UUID                    // The unique topic ID.
+	Partitions []FetchRequestPartition // The partitions to fetch.
+}
+
+// FetchRequestPartition
+type FetchRequestPartition struct {
+	Partition          int32 // The partition index.
+	CurrentLeaderEpoch int32 // The current leader epoch of the partition.
+	FetchOffset        int64 // The message offset.
+	LastFetchedEpoch   int32 // The epoch of the last fetched record or -1 if there is none.
+	LogStartOffset     int64 // The earliest available offset of the follower replica. The field is only used when the request is sent by the follower.
+	PartitionMaxBytes  int32 // The maximum bytes to fetch from this partition.
+}
+
+// FetchRequestForgottenTopicsData
+type FetchRequestForgottenTopicsData struct {
+	TopicID    UUID    // The unique topic ID.
+	Partitions []int32 // The partitions indexes to forget.
 }
 
 // DescribeTopicPartitionsResponseV0 is the top-level response structure.
@@ -95,6 +120,38 @@ type DescribeTopicPartitionsResponsePartitionV0 struct {
 	ReplicaNodes   []int32
 	IsrNodes       []int32
 }
+
+// DescribeTopicPartitionsResponseTopicV0 holds metadata for a single topic.
+type FetchResponseV16 struct {
+	ThrottleTimeMS int32
+	ErrorCode      int16
+	SessionID      int32
+	Responses      []FetchResponseTopicV16
+}
+
+type FetchResponseTopicV16 struct {
+	TopicID    UUID
+	Partitions []FetchResponsePartitionV16
+}
+
+type FetchResponsePartitionV16 struct {
+	PartitionIndex       int32
+	ErrorCode            int16
+	HighWatermark        int64
+	LastStableOffset     int64
+	LogStartOffset       int64
+	AbortedTransactions  []FetchResponseAbortedTransaction
+	PreferredReadReplica int32
+	Records              []byte
+}
+
+type FetchResponseAbortedTransaction struct {
+	ProducerID  int64
+	FirstOffset int64
+}
+
+// type FetchResponsePartitionRecord struct {
+// }
 
 // decodeRequestHeader parses the byte slice and returns a RequestHeader struct.
 func decodeRequestHeader(data []byte) (*RequestHeader, error) {
