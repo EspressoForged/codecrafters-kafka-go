@@ -156,135 +156,224 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 	return err
 }
 
+// handleFetch processes a Fetch request and sends a response.
 func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io.Reader, cache *MetadataCache) error {
-	// Read the tag buffer for a V2 request header
-	var tagBuffer uint8
-	binary.Read(r, binary.BigEndian, &tagBuffer)
+	// Read the entire request body to use the ByteReader for robust parsing.
+	reqBytes, err := io.ReadAll(r)
+	if err != nil {
+		logger.Error("failed to read request body", "error", err)
+		return err
+	}
+	reader := NewByteReader(reqBytes)
 
+	// In a Fetch v16 request, the first byte is a tagged fields buffer.
+	if _, err := reader.ReadInt8(); err != nil {
+		return err
+	}
+
+	// Deserialize the FetchRequestV16 from the client.
 	var request FetchRequestV16
-	binary.Read(r, binary.BigEndian, &request.MaxWaitMS)
-	binary.Read(r, binary.BigEndian, &request.MinBytes)
-	binary.Read(r, binary.BigEndian, &request.MaxBytes)
-	binary.Read(r, binary.BigEndian, &request.IsolationLevel)
-	binary.Read(r, binary.BigEndian, &request.SessionID)
-	binary.Read(r, binary.BigEndian, &request.SessionEpoch)
-
-	var topicCount uint8 // TBD: unsigned varint32
-	binary.Read(r, binary.BigEndian, &topicCount)
-	for i := 0; i < int(topicCount)-1; i++ {
-		var fetchTopic = FetchRequestTopic{}
-		binary.Read(r, binary.BigEndian, &fetchTopic.TopicID)
-
-		// Read fetch request partitions
-		var partitionsCount uint8
-		binary.Read(r, binary.BigEndian, &partitionsCount)
-		for i := 0; i < int(partitionsCount)-1; i++ {
-			fetchPartition := FetchRequestPartition{}
-			binary.Read(r, binary.BigEndian, &fetchPartition.Partition)
-			binary.Read(r, binary.BigEndian, &fetchPartition.CurrentLeaderEpoch)
-			binary.Read(r, binary.BigEndian, &fetchPartition.FetchOffset)
-			binary.Read(r, binary.BigEndian, &fetchPartition.LastFetchedEpoch)
-			binary.Read(r, binary.BigEndian, &fetchPartition.LogStartOffset)
-			binary.Read(r, binary.BigEndian, &fetchPartition.PartitionMaxBytes)
-			fetchTopic.Partitions = append(fetchTopic.Partitions, fetchPartition)
-		}
-
-		request.Topics = append(request.Topics, fetchTopic)
+	if request.MaxWaitMS, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if request.MinBytes, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if request.MaxBytes, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if request.IsolationLevel, err = reader.ReadInt8(); err != nil {
+		return err
+	}
+	if request.SessionID, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if request.SessionEpoch, err = reader.ReadInt32(); err != nil {
+		return err
 	}
 
-	// Read forgotten topics
-	request.ForgottenTopics = []FetchRequestForgottenTopicsData{}
-	var forgottenTopicsCount uint8
-	binary.Read(r, binary.BigEndian, &forgottenTopicsCount)
-	for i := 0; i < int(forgottenTopicsCount)-1; i++ {
-		forgottenTopics := FetchRequestForgottenTopicsData{}
-		binary.Read(r, binary.BigEndian, &forgottenTopics.TopicID)
+	// Read topics to fetch.
+	topicsCount, err := reader.ReadUnsignedVarInt()
+	if err != nil {
+		return err
+	}
+	if topicsCount > 0 {
+		request.Topics = make([]FetchRequestTopic, topicsCount-1)
+		for i := 0; i < int(topicsCount-1); i++ {
+			var topic FetchRequestTopic
+			if topic.TopicID, err = reader.ReadUUID(); err != nil {
+				return err
+			}
 
-		forgottenTopics.Partitions = []int32{}
-		var partitionsCount uint8
-		binary.Read(r, binary.BigEndian, &partitionsCount)
-		for i := 0; i < int(partitionsCount)-1; i++ {
-			var partitionID int32
-			binary.Read(r, binary.BigEndian, &partitionID)
-			forgottenTopics.Partitions = append(forgottenTopics.Partitions, partitionID)
+			partitionsCount, err := reader.ReadUnsignedVarInt()
+			if err != nil {
+				return err
+			}
+			if partitionsCount > 0 {
+				topic.Partitions = make([]FetchRequestPartition, partitionsCount-1)
+				for j := 0; j < int(partitionsCount-1); j++ {
+					var partition FetchRequestPartition
+					if partition.Partition, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if partition.CurrentLeaderEpoch, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if partition.FetchOffset, err = reader.ReadInt64(); err != nil {
+						return err
+					}
+					if partition.LastFetchedEpoch, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if partition.LogStartOffset, err = reader.ReadInt64(); err != nil {
+						return err
+					}
+					if partition.PartitionMaxBytes, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					topic.Partitions[j] = partition
+				}
+			}
+			request.Topics[i] = topic
 		}
-		request.ForgottenTopics = append(request.ForgottenTopics, forgottenTopics)
 	}
 
-	// Read rack ID
-	var rackIDLen uint8
-	binary.Read(r, binary.BigEndian, &rackIDLen)
-	buf := make([]byte, rackIDLen)
-	binary.Read(r, binary.BigEndian, &buf)
-	request.RackId = string(buf)
+	if len(request.Topics) == 0 {
+		emptyResponse := FetchResponseV16{
+			ThrottleTimeMS: 0,
+			ErrorCode:      NoError,
+			SessionID:      0,
+			Responses:      []FetchResponseTopicV16{},
+		}
+		return sendFetchResponse(conn, header.CorrelationID, &emptyResponse)
+	}
 
 	fetchResponse := FetchResponseV16{
 		ThrottleTimeMS: 0,
 		ErrorCode:      NoError,
 		SessionID:      request.SessionID,
-		Responses:      []FetchResponseTopicV16{},
+		Responses:      make([]FetchResponseTopicV16, len(request.Topics)),
 	}
 
-	for _, fetchTopic := range request.Topics {
-		fetchResponseTopic := FetchResponseTopicV16{TopicID: fetchTopic.TopicID, Partitions: make([]FetchResponsePartitionV16, 0)}
-		for _, fetchPartition := range fetchTopic.Partitions {
-			var fetchResponsePartition = FetchResponsePartitionV16{}
-			fetchResponsePartition.ErrorCode = NoError
-			fetchResponsePartition.PartitionIndex = fetchPartition.Partition
-			topicRecords := cache.GetTopicsByID(fetchTopic.TopicID)
-			if len(topicRecords) == 0 {
-				fetchResponsePartition.ErrorCode = UnknownTopic
-			} else {
-				topicName := topicRecords[0].TopicName
-				topicPartitions := cache.GetTopicPartitions(fetchTopic.TopicID)
-				for _, topicPartition := range topicPartitions {
-					partitionMetada, err := ReadPartitionMetadataAsBytes(topicName, topicPartition.PartitionID)
-					if err == nil {
-						fetchResponsePartition.Records = append(fetchResponsePartition.Records, partitionMetada...)
-					}
+	for i, fetchTopic := range request.Topics {
+		responseTopic := FetchResponseTopicV16{
+			TopicID:    fetchTopic.TopicID,
+			Partitions: make([]FetchResponsePartitionV16, len(fetchTopic.Partitions)),
+		}
+
+		topicMetadata := cache.GetTopicsByID(fetchTopic.TopicID)
+
+		if len(topicMetadata) == 0 {
+			for j, p := range fetchTopic.Partitions {
+				responseTopic.Partitions[j] = FetchResponsePartitionV16{
+					PartitionIndex: p.Partition,
+					ErrorCode:      UnknownTopic,
 				}
 			}
-			fetchResponseTopic.Partitions = append(fetchResponseTopic.Partitions, fetchResponsePartition)
-		}
-		fetchResponse.Responses = append(fetchResponse.Responses, fetchResponseTopic)
-	}
+		} else {
+			topicName := topicMetadata[0].TopicName
+			for j, fetchPartition := range fetchTopic.Partitions {
+				logData, err := ReadPartitionMetadataAsBytes(topicName, fetchPartition.Partition)
 
-	// Write the response to the wire
-	responseBody := new(bytes.Buffer)
-	binary.Write(responseBody, binary.BigEndian, fetchResponse.ThrottleTimeMS)         // ThrottleTimeMs
-	binary.Write(responseBody, binary.BigEndian, fetchResponse.ErrorCode)              // ErrorCode
-	binary.Write(responseBody, binary.BigEndian, fetchResponse.SessionID)              // SessionID
-	binary.Write(responseBody, binary.BigEndian, int8(len(fetchResponse.Responses)+1)) // responses
-	for _, response := range fetchResponse.Responses {
-		binary.Write(responseBody, binary.BigEndian, response.TopicID)
-		binary.Write(responseBody, binary.BigEndian, uint8(len(response.Partitions)+1))
-		for _, partition := range response.Partitions {
-			binary.Write(responseBody, binary.BigEndian, partition.PartitionIndex)
-			binary.Write(responseBody, binary.BigEndian, partition.ErrorCode)
-			binary.Write(responseBody, binary.BigEndian, partition.HighWatermark)
-			binary.Write(responseBody, binary.BigEndian, partition.LastStableOffset)
-			binary.Write(responseBody, binary.BigEndian, partition.LogStartOffset)
-			binary.Write(responseBody, binary.BigEndian, uint8(len(partition.AbortedTransactions)+1))
-			for _, abortedTransaction := range partition.AbortedTransactions {
-				binary.Write(responseBody, binary.BigEndian, abortedTransaction.ProducerID)
-				binary.Write(responseBody, binary.BigEndian, abortedTransaction.FirstOffset)
-				binary.Write(responseBody, binary.BigEndian, int8(0)) // TagBuffer
+				responsePartition := FetchResponsePartitionV16{
+					PartitionIndex: fetchPartition.Partition,
+					ErrorCode:      NoError,
+				}
+
+				// Handle case where log file doesn't exist or is empty.
+				if err != nil || len(logData) == 0 {
+					responsePartition.HighWatermark = 0
+					responsePartition.Records = []byte{}
+				} else {
+					// Parse log data to get record batch info.
+					partitionCache := &MetadataCache{}
+					if err := partitionCache.FromKafkaBytes(logData); err != nil {
+						return err
+					}
+
+					if len(partitionCache.RecordBatches) == 0 {
+						responsePartition.HighWatermark = 0
+						responsePartition.Records = []byte{}
+					} else {
+						// Calculate HighWatermark.
+						lastBatch := partitionCache.RecordBatches[len(partitionCache.RecordBatches)-1]
+						responsePartition.HighWatermark = lastBatch.BaseOffset + int64(lastBatch.LastOffsetDelta) + 1
+
+						// Find the starting byte offset for the given FetchOffset.
+						bytePosition := 0
+						foundOffset := false
+						for _, batch := range partitionCache.RecordBatches {
+							if batch.BaseOffset >= fetchPartition.FetchOffset {
+								responsePartition.Records = logData[bytePosition:]
+								foundOffset = true
+								break
+							}
+							// A record batch's on-disk size is 12 bytes of header + its stated length.
+							bytePosition += int(batch.BatchLength) + 12
+						}
+						if !foundOffset {
+							responsePartition.Records = []byte{}
+						}
+					}
+				}
+				responseTopic.Partitions[j] = responsePartition
 			}
-			binary.Write(responseBody, binary.BigEndian, partition.PreferredReadReplica)
-			binary.Write(responseBody, binary.BigEndian, uint8(len(partition.Records)+1))
-
-			binary.Write(responseBody, binary.BigEndian, partition.Records)
-			binary.Write(responseBody, binary.BigEndian, int8(0)) // TagBuffer
 		}
-		binary.Write(responseBody, binary.BigEndian, int8(0)) // TagBuffer
+		fetchResponse.Responses[i] = responseTopic
 	}
-	binary.Write(responseBody, binary.BigEndian, int8(0)) // TagBuffer
 
-	fullResponse, err := encodeResponse(header.CorrelationID, responseBody.Bytes(), 1)
+	return sendFetchResponse(conn, header.CorrelationID, &fetchResponse)
+}
+
+// sendFetchResponse serializes and sends a FetchResponseV16 to the client.
+func sendFetchResponse(conn net.Conn, correlationID int32, resp *FetchResponseV16) error {
+	responseBody := new(bytes.Buffer)
+	binary.Write(responseBody, binary.BigEndian, resp.ThrottleTimeMS)
+	binary.Write(responseBody, binary.BigEndian, resp.ErrorCode)
+	binary.Write(responseBody, binary.BigEndian, resp.SessionID)
+
+	writeCompactArrayLength(responseBody, len(resp.Responses))
+	for _, topicResp := range resp.Responses {
+		responseBody.Write(topicResp.TopicID[:])
+		writeCompactArrayLength(responseBody, len(topicResp.Partitions))
+		for _, partResp := range topicResp.Partitions {
+			binary.Write(responseBody, binary.BigEndian, partResp.PartitionIndex)
+			binary.Write(responseBody, binary.BigEndian, partResp.ErrorCode)
+			binary.Write(responseBody, binary.BigEndian, partResp.HighWatermark)
+			binary.Write(responseBody, binary.BigEndian, partResp.LastStableOffset)
+			binary.Write(responseBody, binary.BigEndian, partResp.LogStartOffset)
+
+			// Aborted Transactions: empty array.
+			writeCompactArrayLength(responseBody, 0)
+
+			// Preferred Read Replica: default -1.
+			binary.Write(responseBody, binary.BigEndian, int32(-1))
+
+			// Records (as CompactBytes).
+			writeCompactBytes(responseBody, partResp.Records)
+
+			// Partition Tagged Fields.
+			writeUvarint(responseBody, 0)
+		}
+		// Topic Tagged Fields.
+		writeUvarint(responseBody, 0)
+	}
+	// Top-level Tagged Fields.
+	writeUvarint(responseBody, 0)
+
+	fullResponse, err := encodeResponse(correlationID, responseBody.Bytes(), 1)
 	if err != nil {
 		return err
 	}
-
 	_, err = conn.Write(fullResponse)
+	return err
+}
+
+// writeCompactBytes encodes and writes a byte slice in the compact format.
+func writeCompactBytes(w io.Writer, b []byte) error {
+	if err := writeCompactArrayLength(w, len(b)); err != nil {
+		return err
+	}
+	_, err := w.Write(b)
 	return err
 }
