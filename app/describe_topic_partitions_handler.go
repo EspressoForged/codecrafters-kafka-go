@@ -72,7 +72,7 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 
 func sendDescribeTopicPartitionsResponse(conn net.Conn, correlationID int32, resp *DescribeTopicPartitionsResponseV0) error {
 	responseBody := new(bytes.Buffer)
-	if err := resp.WriteTo(responseBody); err != nil {
+	if _, err := resp.WriteTo(responseBody); err != nil {
 		return err
 	}
 

@@ -31,7 +31,7 @@ func handleApiVersions(conn net.Conn, logger *slog.Logger, header *RequestHeader
 func sendApiVersionsResponse(conn net.Conn, correlationID int32, resp *ApiVersionsResponse) error {
 	// Serialize the response body by calling the WriteTo method.
 	responseBody := new(bytes.Buffer)
-	if err := resp.WriteTo(responseBody); err != nil {
+	if _, err := resp.WriteTo(responseBody); err != nil {
 		return err
 	}
 

@@ -26,7 +26,7 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 		return err
 	}
 
-	// --- Process the Request (Business Logic) ---
+	// --- Process the Request ---
 
 	if len(request.Topics) == 0 {
 		emptyResponse := FetchResponseV16{
@@ -114,7 +114,7 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 // sendFetchResponse serializes and sends a FetchResponseV16 to the client.
 func sendFetchResponse(conn net.Conn, correlationID int32, resp *FetchResponseV16) error {
 	responseBody := new(bytes.Buffer)
-	if err := resp.WriteTo(responseBody); err != nil {
+	if _, err := resp.WriteTo(responseBody); err != nil {
 		return err
 	}
 

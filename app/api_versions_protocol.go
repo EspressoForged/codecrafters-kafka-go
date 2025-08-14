@@ -23,36 +23,60 @@ type ApiVersionsResponse struct {
 	ThrottleTimeMs int32
 }
 
-// WriteTo serializes the ApiVersionsResponse to a writer, implementing the Encoder interface.
-func (r *ApiVersionsResponse) WriteTo(w io.Writer) error {
+// WriteTo serializes the ApiVersionsResponse to a writer, implementing the
+// standard io.WriterTo interface.
+func (r *ApiVersionsResponse) WriteTo(w io.Writer) (int64, error) {
+	var totalBytes int64
+
+	// ErrorCode
 	if err := binary.Write(w, binary.BigEndian, r.ErrorCode); err != nil {
-		return err
+		return totalBytes, err
+	}
+	totalBytes += 2
+
+	// ApiKeys array
+	n, err := writeCompactArrayLength(w, len(r.ApiKeys))
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
 	}
 
-	if err := writeCompactArrayLength(w, len(r.ApiKeys)); err != nil {
-		return err
-	}
 	for _, apiKey := range r.ApiKeys {
 		if err := binary.Write(w, binary.BigEndian, apiKey.ApiKey); err != nil {
-			return err
+			return totalBytes, err
 		}
+		totalBytes += 2
 		if err := binary.Write(w, binary.BigEndian, apiKey.MinVersion); err != nil {
-			return err
+			return totalBytes, err
 		}
+		totalBytes += 2
 		if err := binary.Write(w, binary.BigEndian, apiKey.MaxVersion); err != nil {
-			return err
+			return totalBytes, err
 		}
+		totalBytes += 2
+
 		// Tagged fields
-		if err := writeUvarint(w, 0); err != nil {
-			return err
+		n, err := writeUvarint(w, 0)
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
 	}
 
+	// ThrottleTimeMs
 	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMs); err != nil {
-		return err
+		return totalBytes, err
 	}
+	totalBytes += 4
+
 	// Tagged fields
-	return writeUvarint(w, 0)
+	n, err = writeUvarint(w, 0)
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
+	}
+
+	return totalBytes, nil
 }
 
 // ApiVersion defines the supported version range for a single API key.

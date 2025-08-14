@@ -24,7 +24,7 @@ func (r *DescribeTopicPartitionsRequestV0) ReadFrom(reader *ByteReader) error {
 	if err != nil {
 		return err
 	}
-	if topicCount > 0 {
+	if topicCount >= 0 {
 		r.TopicNames = make([]string, topicCount)
 		for i := 0; i < topicCount; i++ {
 			topicName, err := ReadCompactString(reader)
@@ -48,100 +48,140 @@ type DescribeTopicPartitionsResponseV0 struct {
 	Topics         []DescribeTopicPartitionsResponseTopicV0
 }
 
-// WriteTo serializes the response to a writer, implementing the Encoder interface.
-func (r *DescribeTopicPartitionsResponseV0) WriteTo(w io.Writer) error {
-	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMs); err != nil {
-		return err
-	}
+// WriteTo serializes the response to a writer, implementing the standard io.WriterTo interface.
+func (r *DescribeTopicPartitionsResponseV0) WriteTo(w io.Writer) (int64, error) {
+	var totalBytes int64
 
-	if err := writeCompactArrayLength(w, len(r.Topics)); err != nil {
-		return err
+	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMs); err != nil {
+		return totalBytes, err
+	}
+	totalBytes += 4
+
+	n, err := writeCompactArrayLength(w, len(r.Topics))
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
 	}
 
 	for _, topic := range r.Topics {
 		if err := binary.Write(w, binary.BigEndian, topic.ErrorCode); err != nil {
-			return err
+			return totalBytes, err
 		}
-		if err := writeCompactString(w, topic.Name); err != nil {
-			return err
-		}
-		if _, err := w.Write(topic.TopicID[:]); err != nil {
-			return err
-		}
-		if err := binary.Write(w, binary.BigEndian, byte(0)); err != nil { // IsInternal
-			return err
+		totalBytes += 2
+
+		n, err := writeCompactString(w, topic.Name)
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
 
-		if err := writeCompactArrayLength(w, len(topic.Partitions)); err != nil {
-			return err
+		n, err = w.Write(topic.TopicID[:])
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
+		}
+
+		if err := binary.Write(w, binary.BigEndian, byte(0)); err != nil { // IsInternal
+			return totalBytes, err
+		}
+		totalBytes += 1
+
+		n, err = writeCompactArrayLength(w, len(topic.Partitions))
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
 		for _, part := range topic.Partitions {
 			if err := binary.Write(w, binary.BigEndian, part.ErrorCode); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 2
 			if err := binary.Write(w, binary.BigEndian, part.PartitionIndex); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 4
 			if err := binary.Write(w, binary.BigEndian, part.LeaderID); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 4
 			if err := binary.Write(w, binary.BigEndian, part.LeaderEpoch); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 4
 
-			if err := writeCompactArrayLength(w, len(part.ReplicaNodes)); err != nil {
-				return err
+			n, err = writeCompactArrayLength(w, len(part.ReplicaNodes))
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 			for _, node := range part.ReplicaNodes {
 				if err := binary.Write(w, binary.BigEndian, node); err != nil {
-					return err
+					return totalBytes, err
 				}
+				totalBytes += 4
 			}
-			if err := writeCompactArrayLength(w, len(part.IsrNodes)); err != nil {
-				return err
+			n, err = writeCompactArrayLength(w, len(part.IsrNodes))
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 			for _, node := range part.IsrNodes {
 				if err := binary.Write(w, binary.BigEndian, node); err != nil {
-					return err
+					return totalBytes, err
 				}
+				totalBytes += 4
 			}
 
-			if err := writeCompactArrayLength(w, 0); err != nil { // ELR
-				return err
+			n, err = writeCompactArrayLength(w, 0) // ELR
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
-			if err := writeCompactArrayLength(w, 0); err != nil { // Last Known ELR
-				return err
+			n, err = writeCompactArrayLength(w, 0) // Last Known ELR
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
-			if err := writeCompactArrayLength(w, 0); err != nil { // OfflineReplicas
-				return err
+			n, err = writeCompactArrayLength(w, 0) // OfflineReplicas
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
-			if err := writeUvarint(w, 0); err != nil { // Partition Tagged Fields
-				return err
+			n, err = writeUvarint(w, 0) // Partition Tagged Fields
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 		}
 
-		// Use the magic number for TopicAuthorizedOperations as expected by the tester.
 		var authorizedOps int32 = 0x0df8
 		if topic.ErrorCode == UnknownTopicOrPartitionError {
 			authorizedOps = 0
 		}
 		if err := binary.Write(w, binary.BigEndian, authorizedOps); err != nil {
-			return err
+			return totalBytes, err
 		}
+		totalBytes += 4
 
-		// Topic Tagged Fields
-		if err := writeUvarint(w, 0); err != nil {
-			return err
+		n, err = writeUvarint(w, 0) // Topic Tagged Fields
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
 	}
 
-	// Write the 0xff byte for the nullable NextCursor.
 	if err := binary.Write(w, binary.BigEndian, byte(0xff)); err != nil {
-		return err
+		return totalBytes, err
+	}
+	totalBytes += 1
+
+	n, err = writeUvarint(w, 0)
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
 	}
 
-	// Final top-level tagged fields buffer.
-	return writeUvarint(w, 0)
+	return totalBytes, nil
 }
 
 // DescribeTopicPartitionsResponseTopicV0 holds metadata for a single topic.

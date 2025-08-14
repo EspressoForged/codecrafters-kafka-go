@@ -88,33 +88,33 @@ func (r *FetchRequestV16) ReadFrom(reader *ByteReader) error {
 		}
 	}
 
-	// Read forgotten topics (we don't use them, but need to parse past them)
+	// Read forgotten topics
 	forgottenTopicsCount, err := ReadCompactArrayLen(reader)
 	if err != nil {
 		return err
 	}
-	if forgottenTopicsCount > 0 {
-		// In a real implementation, you would populate r.ForgottenTopics here.
-		// For this problem, we can skip over the data.
+	if forgottenTopicsCount >= 0 {
+		r.ForgottenTopics = make([]FetchRequestForgottenTopicsData, forgottenTopicsCount)
 		for i := 0; i < forgottenTopicsCount; i++ {
-			// Skip TopicID
-			if _, err := reader.ReadBytes(16); err != nil {
+			if r.ForgottenTopics[i].TopicID, err = reader.ReadUUID(); err != nil {
 				return err
 			}
-			// Skip partitions
 			partitionsToForget, err := ReadCompactArrayLen(reader)
 			if err != nil {
 				return err
 			}
-			if partitionsToForget > 0 {
-				if _, err := reader.ReadBytes(partitionsToForget * 4); err != nil { // 4 bytes per int32
-					return err
+			if partitionsToForget >= 0 {
+				r.ForgottenTopics[i].Partitions = make([]int32, partitionsToForget)
+				for j := 0; j < partitionsToForget; j++ {
+					if r.ForgottenTopics[i].Partitions[j], err = reader.ReadInt32(); err != nil {
+						return err
+					}
 				}
 			}
 		}
 	}
 
-	// Read RackId (don't use it, but must parse)
+	// Read RackId
 	if r.RackId, err = ReadCompactString(reader); err != nil {
 		return err
 	}
@@ -152,72 +152,110 @@ type FetchResponseV16 struct {
 	Responses      []FetchResponseTopicV16
 }
 
-// WriteTo serializes the response to a writer, implementing the Encoder interface.
-func (r *FetchResponseV16) WriteTo(w io.Writer) error {
+// WriteTo serializes the response to a writer, implementing the standard io.WriterTo interface.
+func (r *FetchResponseV16) WriteTo(w io.Writer) (int64, error) {
+	var totalBytes int64
+
 	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMS); err != nil {
-		return err
+		return totalBytes, err
 	}
+	totalBytes += 4
+
 	if err := binary.Write(w, binary.BigEndian, r.ErrorCode); err != nil {
-		return err
+		return totalBytes, err
 	}
+	totalBytes += 2
+
 	if err := binary.Write(w, binary.BigEndian, r.SessionID); err != nil {
-		return err
+		return totalBytes, err
+	}
+	totalBytes += 4
+
+	n, err := writeCompactArrayLength(w, len(r.Responses))
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
 	}
 
-	if err := writeCompactArrayLength(w, len(r.Responses)); err != nil {
-		return err
-	}
 	for _, topicResp := range r.Responses {
-		if _, err := w.Write(topicResp.TopicID[:]); err != nil {
-			return err
+		n, err := w.Write(topicResp.TopicID[:])
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
-		if err := writeCompactArrayLength(w, len(topicResp.Partitions)); err != nil {
-			return err
+
+		n, err = writeCompactArrayLength(w, len(topicResp.Partitions))
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
+
 		for _, partResp := range topicResp.Partitions {
 			if err := binary.Write(w, binary.BigEndian, partResp.PartitionIndex); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 4
 			if err := binary.Write(w, binary.BigEndian, partResp.ErrorCode); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 2
 			if err := binary.Write(w, binary.BigEndian, partResp.HighWatermark); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 8
 			if err := binary.Write(w, binary.BigEndian, partResp.LastStableOffset); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 8
 			if err := binary.Write(w, binary.BigEndian, partResp.LogStartOffset); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 8
 
 			// Aborted Transactions: empty array.
-			if err := writeCompactArrayLength(w, 0); err != nil {
-				return err
+			n, err := writeCompactArrayLength(w, 0)
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 
 			// Preferred Read Replica: default -1.
 			if err := binary.Write(w, binary.BigEndian, int32(-1)); err != nil {
-				return err
+				return totalBytes, err
 			}
+			totalBytes += 4
 
 			// Records (as CompactBytes).
-			if err := WriteCompactBytes(w, partResp.Records); err != nil {
-				return err
+			n, err = WriteCompactBytes(w, partResp.Records)
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 
 			// Partition Tagged Fields.
-			if err := writeUvarint(w, 0); err != nil {
-				return err
+			n, err = writeUvarint(w, 0)
+			totalBytes += int64(n)
+			if err != nil {
+				return totalBytes, err
 			}
 		}
+
 		// Topic Tagged Fields.
-		if err := writeUvarint(w, 0); err != nil {
-			return err
+		n, err = writeUvarint(w, 0)
+		totalBytes += int64(n)
+		if err != nil {
+			return totalBytes, err
 		}
 	}
+
 	// Top-level Tagged Fields.
-	return writeUvarint(w, 0)
+	n, err = writeUvarint(w, 0)
+	totalBytes += int64(n)
+	if err != nil {
+		return totalBytes, err
+	}
+
+	return totalBytes, nil
 }
 
 // FetchResponseTopicV16 holds fetch results for a single topic.

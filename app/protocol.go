@@ -12,8 +12,10 @@ import (
 // error codes, request/response headers, and serialization utilities.
 
 // Encoder defines a type that can be serialized into the Kafka wire protocol format.
+// Its signature matches the standard library's io.WriterTo for performance and
+// idiomatic compatibility.
 type Encoder interface {
-	WriteTo(w io.Writer) error
+	WriteTo(w io.Writer) (int64, error)
 }
 
 // Decoder defines a type that can be deserialized from the Kafka wire protocol format.
@@ -117,35 +119,39 @@ func encodeResponse(correlationID int32, body []byte, headerVersion int) ([]byte
 // --- Serialization/Deserialization Helpers ---
 
 // writeUvarint encodes a uint32 as a Uvarint and writes it to the writer.
-func writeUvarint(w io.Writer, x uint32) error {
+// It returns the number of bytes written.
+func writeUvarint(w io.Writer, x uint32) (int, error) {
 	buf := make([]byte, binary.MaxVarintLen32)
 	n := binary.PutUvarint(buf, uint64(x))
-
-	_, err := w.Write(buf[:n])
-	return err
+	return w.Write(buf[:n])
 }
 
 // writeCompactArrayLength correctly encodes an integer length N as Uvarint(N+1).
-func writeCompactArrayLength(w io.Writer, length int) error {
+// It returns the number of bytes written.
+func writeCompactArrayLength(w io.Writer, length int) (int, error) {
 	return writeUvarint(w, uint32(length+1))
 }
 
 // writeCompactString encodes and writes a string in the compact format.
-func writeCompactString(w io.Writer, s string) error {
-	if err := writeCompactArrayLength(w, len(s)); err != nil {
-		return err
+// It returns the total number of bytes written.
+func writeCompactString(w io.Writer, s string) (int, error) {
+	n, err := writeCompactArrayLength(w, len(s))
+	if err != nil {
+		return n, err
 	}
-	_, err := io.WriteString(w, s)
-	return err
+	n2, err := io.WriteString(w, s)
+	return n + n2, err
 }
 
 // WriteCompactBytes writes a byte slice in the compact format (length + data).
-func WriteCompactBytes(w io.Writer, b []byte) error {
-	if err := writeCompactArrayLength(w, len(b)); err != nil {
-		return err
+// It returns the total number of bytes written.
+func WriteCompactBytes(w io.Writer, b []byte) (int, error) {
+	n, err := writeCompactArrayLength(w, len(b))
+	if err != nil {
+		return n, err
 	}
-	_, err := w.Write(b)
-	return err
+	n2, err := w.Write(b)
+	return n + n2, err
 }
 
 // ReadCompactString reads a compact string from a ByteReader.
