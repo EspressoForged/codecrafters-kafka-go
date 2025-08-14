@@ -2,38 +2,40 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"log/slog"
 	"net"
 )
 
+// api_versions_handler.go contains the handler for the Kafka ApiVersions API command.
+
 // handleApiVersions processes an ApiVersions request and sends a response.
+// It checks the requested version and delegates to helper functions.
 func handleApiVersions(conn net.Conn, logger *slog.Logger, header *RequestHeader) error {
 	if header.ApiVersion < 0 || header.ApiVersion > 4 {
 		return sendUnsupportedVersionResponse(conn, header.CorrelationID)
 	}
 	logger.Info("sending valid ApiVersions response", "version", header.ApiVersion)
-	return sendValidApiVersionsResponse(conn, header.CorrelationID)
+
+	// Create the response struct, populating it from the centralized list.
+	response := &ApiVersionsResponse{
+		ErrorCode:      NoError,
+		ApiKeys:        SupportedAPIs,
+		ThrottleTimeMs: 0,
+	}
+
+	return sendApiVersionsResponse(conn, header.CorrelationID, response)
 }
 
-// sendValidApiVersionsResponse constructs and sends a successful ApiVersions response.
-func sendValidApiVersionsResponse(conn net.Conn, correlationID int32) error {
-	supportedAPIs := []ApiVersion{
-		{ApiKey: ApiVersionsKey, MinVersion: 0, MaxVersion: 4},
-		{ApiKey: DescribeTopicPartitionsKey, MinVersion: 0, MaxVersion: 0},
-		{ApiKey: Fetch, MinVersion: 0, MaxVersion: 16},
-	}
+// sendApiVersionsResponse constructs and sends a successful ApiVersions response
+// by using the Encoder interface on the ApiVersionsResponse struct.
+func sendApiVersionsResponse(conn net.Conn, correlationID int32, resp *ApiVersionsResponse) error {
+	// Serialize the response body by calling the WriteTo method.
 	responseBody := new(bytes.Buffer)
-	binary.Write(responseBody, binary.BigEndian, NoError)
-	writeCompactArrayLength(responseBody, len(supportedAPIs))
-	for _, apiKey := range supportedAPIs {
-		binary.Write(responseBody, binary.BigEndian, apiKey.ApiKey)
-		binary.Write(responseBody, binary.BigEndian, apiKey.MinVersion)
-		binary.Write(responseBody, binary.BigEndian, apiKey.MaxVersion)
-		writeUvarint(responseBody, 0)
+	if err := resp.WriteTo(responseBody); err != nil {
+		return err
 	}
-	binary.Write(responseBody, binary.BigEndian, int32(0))
-	writeUvarint(responseBody, 0)
+
+	// Prepend the header and send the full response.
 	fullResponse, err := encodeResponse(correlationID, responseBody.Bytes(), 0)
 	if err != nil {
 		return err
@@ -44,15 +46,11 @@ func sendValidApiVersionsResponse(conn net.Conn, correlationID int32) error {
 
 // sendUnsupportedVersionResponse constructs and sends an error response for an unsupported version.
 func sendUnsupportedVersionResponse(conn net.Conn, correlationID int32) error {
-	responseBody := new(bytes.Buffer)
-	binary.Write(responseBody, binary.BigEndian, UnsupportedVersion)
-	writeCompactArrayLength(responseBody, 0)
-	binary.Write(responseBody, binary.BigEndian, int32(0))
-	writeUvarint(responseBody, 0)
-	fullResponse, err := encodeResponse(correlationID, responseBody.Bytes(), 0)
-	if err != nil {
-		return err
+	// This can also be refactored to use the Encoder pattern.
+	response := &ApiVersionsResponse{
+		ErrorCode:      UnsupportedVersion,
+		ApiKeys:        []ApiVersion{}, // Empty array for an error response
+		ThrottleTimeMs: 0,
 	}
-	_, err = conn.Write(fullResponse)
-	return err
+	return sendApiVersionsResponse(conn, correlationID, response)
 }

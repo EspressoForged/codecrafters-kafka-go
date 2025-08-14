@@ -11,6 +11,16 @@ import (
 // used across multiple Kafka API protocol definitions. This includes API keys,
 // error codes, request/response headers, and serialization utilities.
 
+// Encoder defines a type that can be serialized into the Kafka wire protocol format.
+type Encoder interface {
+	WriteTo(w io.Writer) error
+}
+
+// Decoder defines a type that can be deserialized from the Kafka wire protocol format.
+type Decoder interface {
+	ReadFrom(r *ByteReader) error
+}
+
 // Kafka request/response codes
 const (
 	ApiVersionsKey             int16 = 18
@@ -104,7 +114,7 @@ func encodeResponse(correlationID int32, body []byte, headerVersion int) ([]byte
 	return finalResponse.Bytes(), nil
 }
 
-// --- Serialization Helpers ---
+// --- Serialization/Deserialization Helpers ---
 
 // writeUvarint encodes a uint32 as a Uvarint and writes it to the writer.
 func writeUvarint(w io.Writer, x uint32) error {
@@ -127,4 +137,46 @@ func writeCompactString(w io.Writer, s string) error {
 	}
 	_, err := io.WriteString(w, s)
 	return err
+}
+
+// WriteCompactBytes writes a byte slice in the compact format (length + data).
+func WriteCompactBytes(w io.Writer, b []byte) error {
+	if err := writeCompactArrayLength(w, len(b)); err != nil {
+		return err
+	}
+	_, err := w.Write(b)
+	return err
+}
+
+// ReadCompactString reads a compact string from a ByteReader.
+func ReadCompactString(r *ByteReader) (string, error) {
+	lenPlusOne, err := r.ReadUnsignedVarInt()
+	if err != nil {
+		return "", err
+	}
+	if lenPlusOne == 0 {
+		return "", nil // Null string
+	}
+	length := int(lenPlusOne - 1)
+	if length < 0 {
+		return "", fmt.Errorf("invalid compact string length: %d", length)
+	}
+	bytes, err := r.ReadBytes(length)
+	if err != nil {
+		return "", err
+	}
+	return string(bytes), nil
+}
+
+// ReadCompactArrayLen reads the length of a compact array and returns it.
+// It returns -1 for a null array.
+func ReadCompactArrayLen(r *ByteReader) (int, error) {
+	lenPlusOne, err := r.ReadUnsignedVarInt()
+	if err != nil {
+		return 0, err
+	}
+	if lenPlusOne == 0 {
+		return -1, nil // Null array
+	}
+	return int(lenPlusOne - 1), nil
 }

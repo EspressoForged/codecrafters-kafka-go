@@ -1,41 +1,147 @@
 package main
 
+import (
+	"encoding/binary"
+	"io"
+)
+
 // fetch_protocol.go contains the Go structs that map to the schema of the Kafka
 // Fetch API request and response objects for version 16.
 
 // FetchRequestV16 is the request structure.
 type FetchRequestV16 struct {
-	MaxWaitMS       int32                             // The maximum time in milliseconds to wait for the response.
-	MinBytes        int32                             // The minimum bytes to accumulate in the response.
-	MaxBytes        int32                             // The maximum bytes to fetch.
-	IsolationLevel  int8                              // This setting controls the visibility of transactional records.
-	SessionID       int32                             // The fetch session ID.
-	SessionEpoch    int32                             // The fetch session epoch, which is used for ordering requests in a session.
-	Topics          []FetchRequestTopic               // The topics to fetch.
-	ForgottenTopics []FetchRequestForgottenTopicsData // In an incremental fetch request, the partitions to remove.
-	RackId          string                            // Rack ID of the consumer making this request.
+	MaxWaitMS       int32
+	MinBytes        int32
+	MaxBytes        int32
+	IsolationLevel  int8
+	SessionID       int32
+	SessionEpoch    int32
+	Topics          []FetchRequestTopic
+	ForgottenTopics []FetchRequestForgottenTopicsData
+	RackId          string
+}
+
+// ReadFrom deserializes the request from a ByteReader, implementing the Decoder interface.
+func (r *FetchRequestV16) ReadFrom(reader *ByteReader) error {
+	var err error
+	// Tagged fields byte
+	if _, err = reader.ReadInt8(); err != nil {
+		return err
+	}
+	if r.MaxWaitMS, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if r.MinBytes, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if r.MaxBytes, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if r.IsolationLevel, err = reader.ReadInt8(); err != nil {
+		return err
+	}
+	if r.SessionID, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+	if r.SessionEpoch, err = reader.ReadInt32(); err != nil {
+		return err
+	}
+
+	// Read topics
+	topicsCount, err := ReadCompactArrayLen(reader)
+	if err != nil {
+		return err
+	}
+	if topicsCount >= 0 {
+		r.Topics = make([]FetchRequestTopic, topicsCount)
+		for i := 0; i < topicsCount; i++ {
+			if r.Topics[i].TopicID, err = reader.ReadUUID(); err != nil {
+				return err
+			}
+			partitionsCount, err := ReadCompactArrayLen(reader)
+			if err != nil {
+				return err
+			}
+			if partitionsCount >= 0 {
+				r.Topics[i].Partitions = make([]FetchRequestPartition, partitionsCount)
+				for j := 0; j < partitionsCount; j++ {
+					if r.Topics[i].Partitions[j].Partition, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if r.Topics[i].Partitions[j].CurrentLeaderEpoch, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if r.Topics[i].Partitions[j].FetchOffset, err = reader.ReadInt64(); err != nil {
+						return err
+					}
+					if r.Topics[i].Partitions[j].LastFetchedEpoch, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+					if r.Topics[i].Partitions[j].LogStartOffset, err = reader.ReadInt64(); err != nil {
+						return err
+					}
+					if r.Topics[i].Partitions[j].PartitionMaxBytes, err = reader.ReadInt32(); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	// Read forgotten topics (we don't use them, but need to parse past them)
+	forgottenTopicsCount, err := ReadCompactArrayLen(reader)
+	if err != nil {
+		return err
+	}
+	if forgottenTopicsCount > 0 {
+		// In a real implementation, you would populate r.ForgottenTopics here.
+		// For this problem, we can skip over the data.
+		for i := 0; i < forgottenTopicsCount; i++ {
+			// Skip TopicID
+			if _, err := reader.ReadBytes(16); err != nil {
+				return err
+			}
+			// Skip partitions
+			partitionsToForget, err := ReadCompactArrayLen(reader)
+			if err != nil {
+				return err
+			}
+			if partitionsToForget > 0 {
+				if _, err := reader.ReadBytes(partitionsToForget * 4); err != nil { // 4 bytes per int32
+					return err
+				}
+			}
+		}
+	}
+
+	// Read RackId (don't use it, but must parse)
+	if r.RackId, err = ReadCompactString(reader); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // FetchRequestTopic defines the topics to fetch in a FetchRequest.
 type FetchRequestTopic struct {
-	TopicID    UUID                    // The unique topic ID.
-	Partitions []FetchRequestPartition // The partitions to fetch.
+	TopicID    UUID
+	Partitions []FetchRequestPartition
 }
 
 // FetchRequestPartition defines the partitions to fetch within a topic.
 type FetchRequestPartition struct {
-	Partition          int32 // The partition index.
-	CurrentLeaderEpoch int32 // The current leader epoch of the partition.
-	FetchOffset        int64 // The message offset.
-	LastFetchedEpoch   int32 // The epoch of the last fetched record or -1 if there is none.
-	LogStartOffset     int64 // The earliest available offset of the follower replica. The field is only used when the request is sent by the follower.
-	PartitionMaxBytes  int32 // The maximum bytes to fetch from this partition.
+	Partition          int32
+	CurrentLeaderEpoch int32
+	FetchOffset        int64
+	LastFetchedEpoch   int32
+	LogStartOffset     int64
+	PartitionMaxBytes  int32
 }
 
 // FetchRequestForgottenTopicsData defines topics to remove in an incremental fetch request.
 type FetchRequestForgottenTopicsData struct {
-	TopicID    UUID    // The unique topic ID.
-	Partitions []int32 // The partitions indexes to forget.
+	TopicID    UUID
+	Partitions []int32
 }
 
 // FetchResponseV16 is the top-level response structure for a Fetch request.
@@ -44,6 +150,74 @@ type FetchResponseV16 struct {
 	ErrorCode      int16
 	SessionID      int32
 	Responses      []FetchResponseTopicV16
+}
+
+// WriteTo serializes the response to a writer, implementing the Encoder interface.
+func (r *FetchResponseV16) WriteTo(w io.Writer) error {
+	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMS); err != nil {
+		return err
+	}
+	if err := binary.Write(w, binary.BigEndian, r.ErrorCode); err != nil {
+		return err
+	}
+	if err := binary.Write(w, binary.BigEndian, r.SessionID); err != nil {
+		return err
+	}
+
+	if err := writeCompactArrayLength(w, len(r.Responses)); err != nil {
+		return err
+	}
+	for _, topicResp := range r.Responses {
+		if _, err := w.Write(topicResp.TopicID[:]); err != nil {
+			return err
+		}
+		if err := writeCompactArrayLength(w, len(topicResp.Partitions)); err != nil {
+			return err
+		}
+		for _, partResp := range topicResp.Partitions {
+			if err := binary.Write(w, binary.BigEndian, partResp.PartitionIndex); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, partResp.ErrorCode); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, partResp.HighWatermark); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, partResp.LastStableOffset); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, partResp.LogStartOffset); err != nil {
+				return err
+			}
+
+			// Aborted Transactions: empty array.
+			if err := writeCompactArrayLength(w, 0); err != nil {
+				return err
+			}
+
+			// Preferred Read Replica: default -1.
+			if err := binary.Write(w, binary.BigEndian, int32(-1)); err != nil {
+				return err
+			}
+
+			// Records (as CompactBytes).
+			if err := WriteCompactBytes(w, partResp.Records); err != nil {
+				return err
+			}
+
+			// Partition Tagged Fields.
+			if err := writeUvarint(w, 0); err != nil {
+				return err
+			}
+		}
+		// Topic Tagged Fields.
+		if err := writeUvarint(w, 0); err != nil {
+			return err
+		}
+	}
+	// Top-level Tagged Fields.
+	return writeUvarint(w, 0)
 }
 
 // FetchResponseTopicV16 holds fetch results for a single topic.

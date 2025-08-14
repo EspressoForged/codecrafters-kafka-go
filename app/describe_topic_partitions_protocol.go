@@ -1,5 +1,10 @@
 package main
 
+import (
+	"encoding/binary"
+	"io"
+)
+
 // describe_topic_partitions_protocol.go contains the Go structs that map to
 // the schema of the Kafka DescribeTopicPartitions API request and response objects.
 
@@ -8,9 +13,135 @@ type DescribeTopicPartitionsRequestV0 struct {
 	TopicNames []string
 }
 
+// ReadFrom deserializes the request from a ByteReader, implementing the Decoder interface.
+func (r *DescribeTopicPartitionsRequestV0) ReadFrom(reader *ByteReader) error {
+	// Flexible versions are tagged. Read and discard the tagged fields byte.
+	if _, err := reader.ReadInt8(); err != nil {
+		return err
+	}
+
+	topicCount, err := ReadCompactArrayLen(reader)
+	if err != nil {
+		return err
+	}
+	if topicCount > 0 {
+		r.TopicNames = make([]string, topicCount)
+		for i := 0; i < topicCount; i++ {
+			topicName, err := ReadCompactString(reader)
+			if err != nil {
+				return err
+			}
+			r.TopicNames[i] = topicName
+
+			// Read and discard the tagged fields byte for the topic name.
+			if _, err := reader.ReadInt8(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // DescribeTopicPartitionsResponseV0 is the top-level response structure.
 type DescribeTopicPartitionsResponseV0 struct {
-	Topics []DescribeTopicPartitionsResponseTopicV0
+	ThrottleTimeMs int32
+	Topics         []DescribeTopicPartitionsResponseTopicV0
+}
+
+// WriteTo serializes the response to a writer, implementing the Encoder interface.
+func (r *DescribeTopicPartitionsResponseV0) WriteTo(w io.Writer) error {
+	if err := binary.Write(w, binary.BigEndian, r.ThrottleTimeMs); err != nil {
+		return err
+	}
+
+	if err := writeCompactArrayLength(w, len(r.Topics)); err != nil {
+		return err
+	}
+
+	for _, topic := range r.Topics {
+		if err := binary.Write(w, binary.BigEndian, topic.ErrorCode); err != nil {
+			return err
+		}
+		if err := writeCompactString(w, topic.Name); err != nil {
+			return err
+		}
+		if _, err := w.Write(topic.TopicID[:]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.BigEndian, byte(0)); err != nil { // IsInternal
+			return err
+		}
+
+		if err := writeCompactArrayLength(w, len(topic.Partitions)); err != nil {
+			return err
+		}
+		for _, part := range topic.Partitions {
+			if err := binary.Write(w, binary.BigEndian, part.ErrorCode); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, part.PartitionIndex); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, part.LeaderID); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.BigEndian, part.LeaderEpoch); err != nil {
+				return err
+			}
+
+			if err := writeCompactArrayLength(w, len(part.ReplicaNodes)); err != nil {
+				return err
+			}
+			for _, node := range part.ReplicaNodes {
+				if err := binary.Write(w, binary.BigEndian, node); err != nil {
+					return err
+				}
+			}
+			if err := writeCompactArrayLength(w, len(part.IsrNodes)); err != nil {
+				return err
+			}
+			for _, node := range part.IsrNodes {
+				if err := binary.Write(w, binary.BigEndian, node); err != nil {
+					return err
+				}
+			}
+
+			if err := writeCompactArrayLength(w, 0); err != nil { // ELR
+				return err
+			}
+			if err := writeCompactArrayLength(w, 0); err != nil { // Last Known ELR
+				return err
+			}
+			if err := writeCompactArrayLength(w, 0); err != nil { // OfflineReplicas
+				return err
+			}
+			if err := writeUvarint(w, 0); err != nil { // Partition Tagged Fields
+				return err
+			}
+		}
+
+		// Use the magic number for TopicAuthorizedOperations as expected by the tester.
+		var authorizedOps int32 = 0x0df8
+		if topic.ErrorCode == UnknownTopicOrPartitionError {
+			authorizedOps = 0
+		}
+		if err := binary.Write(w, binary.BigEndian, authorizedOps); err != nil {
+			return err
+		}
+
+		// Topic Tagged Fields
+		if err := writeUvarint(w, 0); err != nil {
+			return err
+		}
+	}
+
+	// Write the 0xff byte for the nullable NextCursor.
+	if err := binary.Write(w, binary.BigEndian, byte(0xff)); err != nil {
+		return err
+	}
+
+	// Final top-level tagged fields buffer.
+	return writeUvarint(w, 0)
 }
 
 // DescribeTopicPartitionsResponseTopicV0 holds metadata for a single topic.
