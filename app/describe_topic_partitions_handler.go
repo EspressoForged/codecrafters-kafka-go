@@ -8,64 +8,108 @@ import (
 	"net"
 )
 
-// handleDescribeTopicPartitions correctly implements the single, unified ground truth schema.
+// describe_topic_partitions_handler.go contains the handler for the
+// DescribeTopicPartitions Kafka API command.
+
+// handleDescribeTopicPartitions correctly parses a DescribeTopicPartitions request,
+// queries the metadata cache, and sends a response.
 func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io.Reader, cache *MetadataCache) error {
-	// Read the tag buffer for a V1 request header
-	var tagBuffer uint8
-	binary.Read(r, binary.BigEndian, &tagBuffer)
+	// --- Deserialize the Request ---
 
-	var topicCount uint8 // TBD: uvarint32 reader
-	binary.Read(r, binary.BigEndian, &topicCount)
-	req := DescribeTopicPartitionsRequestV0{TopicNames: make([]string, topicCount-1)}
-
-	for i := 0; i < int(topicCount-1); i++ {
-		var nameLen uint8 // TBD: uvarint32/CompactString reader
-		binary.Read(r, binary.BigEndian, &nameLen)
-		nameBytes := make([]byte, nameLen-1)
-		r.Read(nameBytes)
-		var tagBuffer uint8
-		binary.Read(r, binary.BigEndian, &tagBuffer)
-		req.TopicNames[i] = string(nameBytes)
+	reqBytes, err := io.ReadAll(r)
+	if err != nil {
+		logger.Error("failed to read describe topic partitions request body", "error", err)
+		return err
 	}
+	reader := NewByteReader(reqBytes)
+
+	// Flexible versions are tagged. Read and discard the tagged fields byte.
+	if _, err := reader.ReadInt8(); err != nil {
+		return err
+	}
+
+	// Read the number of topics using a varint.
+	topicCount, err := reader.ReadUnsignedVarInt()
+	if err != nil {
+		return err
+	}
+
+	actualTopicCount := 0
+	if topicCount > 0 {
+		actualTopicCount = int(topicCount - 1)
+	}
+
+	req := DescribeTopicPartitionsRequestV0{TopicNames: make([]string, actualTopicCount)}
+	for i := 0; i < actualTopicCount; i++ {
+		// Read each topic name as a compact string.
+		topicName, err := readCompactString(reader)
+		if err != nil {
+			return err
+		}
+		req.TopicNames[i] = topicName
+
+		// Read and discard the tagged fields byte for the topic name.
+		if _, err := reader.ReadInt8(); err != nil {
+			return err
+		}
+	}
+
+	// --- Process the Request ---
+
 	respTopics := make([]DescribeTopicPartitionsResponseTopicV0, len(req.TopicNames))
 	for i, topicName := range req.TopicNames {
 		topics := cache.GetTopicsByName(topicName)
 		if len(topics) == 0 {
-			respTopics[i] = DescribeTopicPartitionsResponseTopicV0{ErrorCode: UnknownTopicOrPartitionError, Name: topicName, TopicID: UUID{}, Partitions: []DescribeTopicPartitionsResponsePartitionV0{}}
+			// Topic does not exist.
+			respTopics[i] = DescribeTopicPartitionsResponseTopicV0{
+				ErrorCode:  UnknownTopicOrPartitionError,
+				Name:       topicName,
+				TopicID:    Nil,
+				Partitions: []DescribeTopicPartitionsResponsePartitionV0{},
+			}
 		} else {
-			for _, topic := range cache.GetTopicsByName(topicName) {
-				partitions := []DescribeTopicPartitionsResponsePartitionV0{}
-				for _, partition := range cache.GetTopicPartitions(topic.UUID) {
-					partitions = append(partitions, DescribeTopicPartitionsResponsePartitionV0{
-						ErrorCode:      NoError,
-						PartitionIndex: partition.PartitionID,
-						LeaderID:       -1,
-						LeaderEpoch:    -1,
-						ReplicaNodes:   partition.ReplicaArray,
-						IsrNodes:       partition.InSyncReplicaArray,
-					})
+			// Topic exists.
+			topic := topics[0]
+			partitionsMetadata := cache.GetTopicPartitions(topic.UUID)
+			partitions := make([]DescribeTopicPartitionsResponsePartitionV0, len(partitionsMetadata))
+			for j, p := range partitionsMetadata {
+				partitions[j] = DescribeTopicPartitionsResponsePartitionV0{
+					ErrorCode:      NoError,
+					PartitionIndex: p.PartitionID,
+					LeaderID:       -1,
+					LeaderEpoch:    -1,
+					ReplicaNodes:   p.ReplicaArray,
+					IsrNodes:       p.InSyncReplicaArray,
 				}
-				respTopics[i] = DescribeTopicPartitionsResponseTopicV0{ErrorCode: NoError, Name: topicName, TopicID: topic.UUID, Partitions: partitions}
+			}
+			respTopics[i] = DescribeTopicPartitionsResponseTopicV0{
+				ErrorCode:  NoError,
+				Name:       topicName,
+				TopicID:    topic.UUID,
+				Partitions: partitions,
 			}
 		}
 	}
 
 	responseBody := new(bytes.Buffer)
-	binary.Write(responseBody, binary.BigEndian, int32(0)) // ThrottleTimeMs
+	// ThrottleTimeMs
+	binary.Write(responseBody, binary.BigEndian, int32(0))
 
-	writeCompactArrayLength(responseBody, len(respTopics)) // Topics (Compact Array)
+	// Write the topics array using the compact array helper.
+	writeCompactArrayLength(responseBody, len(respTopics))
 	for _, topic := range respTopics {
 		binary.Write(responseBody, binary.BigEndian, topic.ErrorCode)
 		writeCompactString(responseBody, topic.Name)
 		responseBody.Write(topic.TopicID[:])
-		responseBody.WriteByte(0) // IsInternal
+		responseBody.WriteByte(0) // IsInternal (false)
 
-		writeCompactArrayLength(responseBody, len(topic.Partitions)) // Partitions (Compact Array)
+		writeCompactArrayLength(responseBody, len(topic.Partitions))
 		for _, part := range topic.Partitions {
 			binary.Write(responseBody, binary.BigEndian, part.ErrorCode)
 			binary.Write(responseBody, binary.BigEndian, part.PartitionIndex)
 			binary.Write(responseBody, binary.BigEndian, part.LeaderID)
 			binary.Write(responseBody, binary.BigEndian, part.LeaderEpoch)
+
 			writeCompactArrayLength(responseBody, len(part.ReplicaNodes))
 			for _, node := range part.ReplicaNodes {
 				binary.Write(responseBody, binary.BigEndian, node)
@@ -74,28 +118,27 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 			for _, node := range part.IsrNodes {
 				binary.Write(responseBody, binary.BigEndian, node)
 			}
+
 			writeCompactArrayLength(responseBody, 0) // ELR
 			writeCompactArrayLength(responseBody, 0) // Last Known ELR
-
-			writeCompactArrayLength(responseBody, 0) // OfflineReplicas (empty)
+			writeCompactArrayLength(responseBody, 0) // OfflineReplicas
 			writeUvarint(responseBody, 0)            // Partition Tagged Fields
 		}
 
 		// TopicAuthorizedOperations
-		if topic.ErrorCode == UnknownTopicOrPartitionError {
-			binary.Write(responseBody, binary.BigEndian, int32(0))
-		} else {
-			binary.Write(responseBody, binary.BigEndian, int32(0x0df8))
-		}
+		binary.Write(responseBody, binary.BigEndian, int32(0x0df8))
 
-		writeUvarint(responseBody, 0) // Topic Tagged Fields
+		// Topic Tagged Fields
+		writeUvarint(responseBody, 0)
 	}
 
-	// NextCursor is mandatory and always null for these tests.
+	// NextCursor
 	responseBody.WriteByte(0xff)
 
-	// Final top-level tagged fields buffer.
+	// Final top-level tagged fields buffer
 	writeUvarint(responseBody, 0)
+
+	// --- Send the Response to the Client ---
 
 	fullResponse, err := encodeResponse(header.CorrelationID, responseBody.Bytes(), 1)
 	if err != nil {
@@ -104,4 +147,21 @@ func handleDescribeTopicPartitions(conn net.Conn, logger *slog.Logger, header *R
 
 	_, err = conn.Write(fullResponse)
 	return err
+}
+
+// Read a compact string from a ByteReader.
+func readCompactString(r *ByteReader) (string, error) {
+	lenPlusOne, err := r.ReadUnsignedVarInt()
+	if err != nil {
+		return "", err
+	}
+	if lenPlusOne == 0 {
+		return "", nil // Null string
+	}
+	length := int(lenPlusOne - 1)
+	bytes, err := r.ReadBytes(length)
+	if err != nil {
+		return "", err
+	}
+	return string(bytes), nil
 }

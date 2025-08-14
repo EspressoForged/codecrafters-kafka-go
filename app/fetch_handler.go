@@ -9,7 +9,6 @@ import (
 )
 
 // handleFetch processes a Fetch request and sends a response.
-// This function is implemented to cumulatively satisfy all behavioral instructions.
 func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io.Reader, cache *MetadataCache) error {
 	// Read the entire request body to use the ByteReader for robust parsing.
 	reqBytes, err := io.ReadAll(r)
@@ -19,12 +18,13 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 	}
 	reader := NewByteReader(reqBytes)
 
-	// In a Fetch v16 request, the first byte is a tagged fields buffer.
+	// In a Fetch v16 request, the first byte is a tagged fields buffer from the request header.
+	// TBD Implement a true V2 Request Header
 	if _, err := reader.ReadInt8(); err != nil {
 		return err
 	}
 
-	// 1. Deserialize the FetchRequestV16 from the client.
+	// Deserialize the FetchRequestV16 from the client.
 	var request FetchRequestV16
 	if request.MaxWaitMS, err = reader.ReadInt32(); err != nil {
 		return err
@@ -91,20 +91,16 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 		}
 	}
 
-	// 2. Handle different request scenarios based on instructions.
-
-	// Instruction 2: Handle fetch request with no topics.
 	if len(request.Topics) == 0 {
 		emptyResponse := FetchResponseV16{
 			ThrottleTimeMS: 0,
 			ErrorCode:      NoError,
-			SessionID:      0, // Per instruction, session is 0 for this case.
+			SessionID:      0,
 			Responses:      []FetchResponseTopicV16{},
 		}
 		return sendFetchResponse(conn, header.CorrelationID, &emptyResponse)
 	}
 
-	// Instructions 3-6: Process topics and partitions.
 	fetchResponse := FetchResponseV16{
 		ThrottleTimeMS: 0,
 		ErrorCode:      NoError,
@@ -120,7 +116,6 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 
 		topicMetadata := cache.GetTopicsByID(fetchTopic.TopicID)
 
-		// Instruction 3: Handle unknown topic.
 		if len(topicMetadata) == 0 {
 			for j, p := range fetchTopic.Partitions {
 				responseTopic.Partitions[j] = FetchResponsePartitionV16{
@@ -129,7 +124,6 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 				}
 			}
 		} else {
-			// Instructions 4-6: Handle known topic.
 			topicName := topicMetadata[0].TopicName
 			for j, fetchPartition := range fetchTopic.Partitions {
 				logData, err := ReadPartitionMetadataAsBytes(topicName, fetchPartition.Partition)
@@ -146,7 +140,6 @@ func handleFetch(conn net.Conn, logger *slog.Logger, header *RequestHeader, r io
 				} else {
 					// Parse log data to get record batch info.
 					partitionCache := &MetadataCache{}
-					// THIS IS THE CORRECTED LINE: call the exported method.
 					if err := partitionCache.FromKafkaBytes(logData); err != nil {
 						return err
 					}
@@ -230,7 +223,6 @@ func sendFetchResponse(conn net.Conn, correlationID int32, resp *FetchResponseV1
 }
 
 // writeCompactBytes encodes and writes a byte slice in the compact format.
-// This is a minimal support method required to solve the problem.
 func writeCompactBytes(w io.Writer, b []byte) error {
 	if err := writeCompactArrayLength(w, len(b)); err != nil {
 		return err
